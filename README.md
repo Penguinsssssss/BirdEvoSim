@@ -1,9 +1,21 @@
 # BirdEvoSim
 Benjamin Sullivan Flex Friday project 2026-2027
 
+## 11/20/26
+Today I added a replay storing and playing system
+Storing
+- Replays are stored as a folder of ".bird" files
+- Replays are numbered by the episode/moon phase
+- Replay folders can be loaded by replaym.py
+Playing
+- Fully GPT generated (my project is an evolution project, not a visualiser project)
+- Can play through replay folders
+- Fun extra controls
+- Will tighten up bugs later
 
 ## 10/30/26 1
 So far today I've added two things
+
 Mutations
 - Surviving creatures make copies of themselves with slight mutations to brain wiring
 - Mutated creatures are scattered into the next generation

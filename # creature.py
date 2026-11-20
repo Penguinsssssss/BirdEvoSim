@@ -3,9 +3,18 @@
 import random
 import numpy as np
 import copy
+import json
+import os
+import math
+
+NAME = "Eastwest Safeedge 4"
+CURRENTGENERATION = 0
+OUTPUT_PATH = f"c:/users/benja/birdevosimdays/{NAME}"
 
 EPISODES = 100
 POPULATION = 1000
+SURVIVAL_WIDTH = 8  # Survival bands at both horizontal edges, excluding the boundary cells
+BMX, BMY = 64, 64
 
 def htr(hex):
     hex = hex.lstrip('#')
@@ -16,12 +25,71 @@ def rtx(rgb):
 
 def sig(input): return 1 / (1 + np.exp(-input)) # sigmoid function
 
+class Birdid:
+
+    def __init__(self):
+        self.bid = 0
+
+BIRDID = Birdid()
+
+class Daylogger:
+
+    def __init__(self):
+
+        self.day = {
+            "simulation": NAME,
+            "generation": CURRENTGENERATION,
+            "environment": None,
+            "bmxbmy": [BMX, BMY],
+            "birds": [],
+            "birdtimeline": {},
+            "length": 0
+        }
+
+    def recieveGen(self, gen):
+        self.day = {
+            "simulation": NAME,
+            "generation": gen,
+            "environment": None,
+            "bmxbmy": [BMX, BMY],
+            "birds": [],
+            "birdtimeline": {},
+            "length": 0
+        }
+
+    def storeBirds(self, birds):
+        for i in birds:
+            d = {}
+            d["id"] = i.id
+            d["brainparams"] = [i.brainlayers, i.layersize]
+            d["brain"] = i.brain
+            d["spos"] = i.pos.copy()
+            self.day["birds"].append(d)
+
+    def appendTurn(self, second, birdid, motion):
+        tick = self.day["birdtimeline"].setdefault(f"time{second}", {})
+        key = str(birdid)
+        previous = tick.get(key, [0, 0])
+        tick[key] = [previous[0] + motion[0], previous[1] + motion[1]]
+        self.day["length"] = max(self.day["length"], second + 1)
+
+    def saveDay(self, path, moon):
+        os.makedirs(path, exist_ok=True)
+
+        with open(f"{path}/moon{moon}.bird", "w", encoding="utf-8") as file:
+            json.dump(self.day, file, indent=4)
+
+DAYLOGGER = Daylogger()
+
 class Creature:
 
     def __init__(self, board, pos, brain=None):
         self.board = board
 
-        self.pos = pos
+        self.id = BIRDID.bid
+        BIRDID.bid += 1
+
+        self.pos = list(pos)
 
         self.visionRadius = 5
 
@@ -92,19 +160,24 @@ class Creature:
         x, y = self.returnPos()
 
         inputs = [
-            x / self.board.sx - 1,
-            y / self.board.sy - 1,
+            2 * x / max(1, self.board.sx - 1) - 1,
+            2 * y / max(1, self.board.sy - 1) - 1,
             self.returnTime() / self.board.daylength,
             self.board.moon
         ]
 
         outputs = self.forward(inputs)
+        directions = [
+            [0, 1],
+            [0, -1],
+            [-1, 0],
+            [1, 0]
+        ]
 
-        u, d, l, r = outputs[0], outputs[1], outputs[2], outputs[3]
-        if u > 0.5: self.move([0, 1])
-        if d > 0.5: self.move([0, -1])
-        if l > 0.5: self.move([-1, 0])
-        if r > 0.5: self.move([1, 0])
+        best = np.argmax(outputs)
+
+        if outputs[best] > 0.5:
+            self.move(directions[best])
 
     def forwardLayer(self, inputs, weights, biases):
         outputs = []
@@ -166,16 +239,26 @@ class Creature:
     def returnPos(self):
         return self.pos
 
-    def move(self, dir): # dir = [0, 1]
-        self.pos[0] += dir[0]
-        self.pos[1] += dir[1]
-        self.pos[0] = max(0, min(self.pos[0], self.board.sx - 1))
-        self.pos[1] = max(0, min(self.pos[1], self.board.sy - 1))
+    def move(self, dir):  # dir = [0, 1]
+        old_x, old_y = self.pos
+        self.pos[0] = max(0, min(old_x + dir[0], self.board.sx - 1))
+        self.pos[1] = max(0, min(old_y + dir[1], self.board.sy - 1))
+        actual = [self.pos[0] - old_x, self.pos[1] - old_y]
+        if actual != [0, 0]:
+            DAYLOGGER.appendTurn(self.returnTime(), self.id, actual)
 
     def setR(self, val): self.r = val
     def setG(self, val): self.g = val
     def setB(self, val): self.b = val
     def chirp(self): self.board.addSound(self.pos, (self.r, self.g, self.b))
+
+    def calculateFitness(self, moon):
+        x = self.pos[0]
+        left, right = self.board.survivalBounds(moon)
+        survived = left <= x <= right
+        distance = max(left - x, 0, x - right)
+        progress = 1 - distance / max(1, self.board.sx - 1)
+        return 0.1 + progress * progress + (5 if survived else 0)
 
 class Board:
 
@@ -183,7 +266,7 @@ class Board:
         self.sx = 64
         self.sy = 64
         self.daylength = 100
-        self.moonphase = False
+        self.moon = 0
 
         # self.reset()
 
@@ -204,20 +287,20 @@ class Board:
                 row.append((r, g, b))
             self.sounds.append(row)
         self.time = 0
-        self.moonphase = not self.moonphase
-        self.moon = 1 if self.moonphase else 0
 
     def addSound(self, pos, rgb):
         pass
 
+    def survivalBounds(self, moon):
+        # Keep coordinate 0 and sx-1 outside the survival bands.
+        width = min(SURVIVAL_WIDTH, max(1, (self.sx - 1) // 2))
+        if moon == 0:
+            return 0, width - 1 if width > 1 else 1
+        return self.sx - width, self.sx - 1
+
     def victoryCondition(self, creatures):
-        survived = []
-        for i in creatures:
-            if self.moon == 0:
-                if i.pos[0] < 8: survived.append(i)
-            else:
-                if i.pos[0] > 56: survived.append(i)
-        return survived
+        left, right = self.survivalBounds(self.moon)
+        return [c for c in creatures if left <= c.pos[0] <= right]
 
 def main():
 
@@ -229,26 +312,46 @@ def main():
     # over number of episodes
     for e in range(EPISODES):
 
-        # reset day
-        b.reset()
-        for c in creatures: c.scatter()
+        fitness = {c.id: [] for c in creatures}
 
-        # run day
-        for t in range(b.daylength):
+        for m in [0, 1]:
+            # reset day
+            b.reset()
+            b.moon = m
+            
+            spos = [random.randint(0, BMX - 1), random.randint(0, BMY - 1)]
+            for c in creatures: c.pos = spos.copy()
+            DAYLOGGER.recieveGen(e)
+            DAYLOGGER.storeBirds(creatures)
 
-            # creatures act
-            for c in creatures: c.act()
-            b.time += 1
+            # run day
+            for t in range(b.daylength):
 
-        # collect winning creatures
-        survived = b.victoryCondition(creatures)
-        print(len(survived), b.moon)
+                # creatures act
+                for c in creatures: c.act()
+                b.time += 1
+
+            for c in creatures: fitness[c.id].append(c.calculateFitness(m))
+
+            DAYLOGGER.day["length"] = b.time
+            DAYLOGGER.saveDay(f"{OUTPUT_PATH}/{DAYLOGGER.day["generation"]}", m)
+            #print(f"{OUTPUT_PATH}/{DAYLOGGER.day["generation"]}/moon{m}.bird")
 
         # repopulate
-        creatures = []
-        for c in survived: creatures.append(c.clone())
-        while len(creatures) < POPULATION:
-            creatures.append(random.choice(survived).clone())
+        nc = []
+
+        weights = [
+            min(fitness[c.id][0], fitness[c.id][1])
+            for c in creatures
+        ]
+
+        print(f"{DAYLOGGER.day["generation"]}: {sum(weights) / len(weights)}")
+
+        while len(nc) < POPULATION:
+            parent = random.choices(creatures, weights=weights, k=1)[0]
+            nc.append(parent.clone())
+
+        creatures = nc.copy()
 
 if __name__ == "__main__":
     main()

@@ -358,39 +358,87 @@ class Viewer:
             if self.time >= self.replay.max_time:
                 self.playing = False
 
+    def board_rect(self):
+        """Visible screen-space rectangle occupied by the replay world."""
+        x0, y0 = self.camera_to(0, 0)
+        x1, y1 = self.camera_to(self.replay.boardx, self.replay.boardy)
+        return pygame.Rect(round(x0), round(y0),
+                           max(1, round(x1) - round(x0)),
+                           max(1, round(y1) - round(y0)))
+
     def draw_grid(self):
-        if not self.show_grid:
+        board_rect = self.board_rect()
+        visible = board_rect.clip(self.screen.get_rect())
+        if visible.width <= 0 or visible.height <= 0:
             return
-        width, height = self.screen.get_size()
-        cell = SQUARE_SIZE * self.zoom
-        # Skip overly dense grid lines at small zoom levels.
-        stride = max(1, math.ceil(12 / cell))
-        world_left = self.cpos[0] - width / (2 * self.zoom)
-        world_right = self.cpos[0] + width / (2 * self.zoom)
-        world_top = self.cpos[1] - height / (2 * self.zoom)
-        world_bottom = self.cpos[1] + height / (2 * self.zoom)
-        first_x = max(0, math.floor(world_left / SQUARE_SIZE / stride) * stride)
-        last_x = min(self.replay.boardx, math.ceil(world_right / SQUARE_SIZE))
-        first_y = max(0, math.floor(world_top / SQUARE_SIZE / stride) * stride)
-        last_y = min(self.replay.boardy, math.ceil(world_bottom / SQUARE_SIZE))
-        for x in sorted(set(range(first_x, last_x + 1, stride)) | {self.replay.boardx}):
-            if x < first_x or x > last_x:
-                continue
-            sx, _ = self.camera_to(x, 0)
-            pygame.draw.line(self.screen, GRID_COLOR, (round(sx), 0), (round(sx), height))
-        for y in sorted(set(range(first_y, last_y + 1, stride)) | {self.replay.boardy}):
-            if y < first_y or y > last_y:
-                continue
-            _, sy = self.camera_to(0, y)
-            pygame.draw.line(self.screen, GRID_COLOR, (0, round(sy)), (width, round(sy)))
+
+        # Clip *both* endpoints of grid lines to the actual world boundary.
+        old_clip = self.screen.get_clip()
+        self.screen.set_clip(visible)
+        try:
+            if self.show_grid:
+                width, height = self.screen.get_size()
+                cell = SQUARE_SIZE * self.zoom
+                # Skip overly dense grid lines at small zoom levels.
+                stride = max(1, math.ceil(12 / cell))
+                world_left = self.cpos[0] - width / (2 * self.zoom)
+                world_right = self.cpos[0] + width / (2 * self.zoom)
+                world_top = self.cpos[1] - height / (2 * self.zoom)
+                world_bottom = self.cpos[1] + height / (2 * self.zoom)
+                first_x = max(0, math.floor(world_left / SQUARE_SIZE / stride) * stride)
+                last_x = min(self.replay.boardx, math.ceil(world_right / SQUARE_SIZE))
+                first_y = max(0, math.floor(world_top / SQUARE_SIZE / stride) * stride)
+                last_y = min(self.replay.boardy, math.ceil(world_bottom / SQUARE_SIZE))
+
+                for x in sorted(set(range(first_x, last_x + 1, stride)) | {self.replay.boardx}):
+                    if x < first_x or x > last_x:
+                        continue
+                    sx, _ = self.camera_to(x, 0)
+                    pygame.draw.line(self.screen, GRID_COLOR,
+                                     (round(sx), visible.top), (round(sx), visible.bottom))
+                for y in sorted(set(range(first_y, last_y + 1, stride)) | {self.replay.boardy}):
+                    if y < first_y or y > last_y:
+                        continue
+                    _, sy = self.camera_to(0, y)
+                    pygame.draw.line(self.screen, GRID_COLOR,
+                                     (visible.left, round(sy)), (visible.right, round(sy)))
+        finally:
+            self.screen.set_clip(old_clip)
+
+        # A subtle world outline remains visible even when the grid is hidden.
+        pygame.draw.rect(self.screen, GRID_COLOR, board_rect, width=2)
 
     def draw_birds(self):
         width, height = self.screen.get_size()
         radius = max(2, round(SQUARE_SIZE * self.zoom * 0.35))
-        for (x, y), color in zip(self.replay.at(self.frame), self.replay.colors):
+
+        # Draw one bird marker per occupied tile, and count the occupants.
+        tiles = {}
+        for pos, color in zip(self.replay.at(self.frame), self.replay.colors):
+            if pos not in tiles:
+                tiles[pos] = [1, color]
+            else:
+                tiles[pos][0] += 1
+
+        # Font size follows zoom, with limits to keep labels legible.
+        font_size = max(10, min(22, round(radius * 1.4)))
+        count_font = pygame.font.SysFont('consolas', font_size, bold=True)
+        for (x, y), (count, color) in tiles.items():
             sx, sy = self.camera_to(x + 0.5, y + 0.5)
-            if -radius <= sx <= width + radius and -radius <= sy <= height + radius:
-                pygame.draw.circle(self.screen, color, (round(sx), round(sy)), radius)
+            center = (round(sx), round(sy))
+            if not (-radius <= sx <= width + radius and
+                    -radius <= sy <= height + radius):
+                continue
+            pygame.draw.circle(self.screen, color, center, radius)
+
+            if count > 1:
+                # Dark outline makes the count readable on every bird color.
+                label = count_font.render(str(count), True, (255, 255, 255))
+                outline = count_font.render(str(count), True, (8, 12, 18))
+                text_rect = label.get_rect(center=center)
+                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    self.screen.blit(outline, text_rect.move(dx, dy))
+                self.screen.blit(label, text_rect)
 
     def text(self, text, x, y, small=False, color=TEXT_COLOR):
         image = (self.small_font if small else self.font).render(str(text), True, color)

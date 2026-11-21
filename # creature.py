@@ -6,13 +6,14 @@ import copy
 import json
 import os
 import math
+import time
 
-NAME = "Eastwest Safeedge 4"
+NAME = f"Eastwest sentinel"
 CURRENTGENERATION = 0
 OUTPUT_PATH = f"c:/users/benja/birdevosimdays/{NAME}"
 
-EPISODES = 100
-POPULATION = 1000
+EPISODES = -1
+POPULATION = 250
 SURVIVAL_WIDTH = 8  # Survival bands at both horizontal edges, excluding the boundary cells
 BMX, BMY = 64, 64
 
@@ -103,7 +104,7 @@ class Creature:
             self.layersize = 16
 
             self.brain = [] # [(weights), (biases)]
-            self.createBrain(4, 4)
+            self.createBrain(5, 4)
 
         else:
 
@@ -163,7 +164,8 @@ class Creature:
             2 * x / max(1, self.board.sx - 1) - 1,
             2 * y / max(1, self.board.sy - 1) - 1,
             self.returnTime() / self.board.daylength,
-            self.board.moon
+            1 if self.board.moon == 0 else 0,
+            1 if self.board.moon == 1 else 0
         ]
 
         outputs = self.forward(inputs)
@@ -256,9 +258,12 @@ class Creature:
         x = self.pos[0]
         left, right = self.board.survivalBounds(moon)
         survived = left <= x <= right
+
         distance = max(left - x, 0, x - right)
         progress = 1 - distance / max(1, self.board.sx - 1)
-        return 0.1 + progress * progress + (5 if survived else 0)
+
+        # return 0.1 + progress * progress + (5 if survived else 0)
+        return 1000 if survived else progress
 
 class Board:
 
@@ -310,7 +315,11 @@ def main():
     for _ in range(POPULATION): creatures.append(Creature(b, [random.randint(0, b.sx - 1), random.randint(0, b.sy - 1)]))
 
     # over number of episodes
-    for e in range(EPISODES):
+    e = 0
+    
+    while e != EPISODES:
+
+        e += 1
 
         fitness = {c.id: [] for c in creatures}
 
@@ -319,8 +328,8 @@ def main():
             b.reset()
             b.moon = m
             
-            spos = [random.randint(0, BMX - 1), random.randint(0, BMY - 1)]
-            for c in creatures: c.pos = spos.copy()
+            # spos = [random.randint(28, 36), random.randint(28, 36)]
+            for c in creatures: c.scatter()
             DAYLOGGER.recieveGen(e)
             DAYLOGGER.storeBirds(creatures)
 

@@ -1,6 +1,15 @@
 # BirdEvoSim
 Benjamin Sullivan Flex Friday project 2026-2027
 
+## 12/4/26
+Small optimizations and attempted new task
+- Birds spawn in a random spot
+- Goal spawns in a random spot
+- The bird's position and goal position are fed to birds each tick
+- Birds are rewarded for making it close to goal
+Tried archaiac things to get them to evolve (in vain)
+Will get this one working over the next week
+
 ## 11/20/26
 Today I added a replay storing and playing system
 Storing
@@ -13,8 +22,8 @@ Playing
 - Fun extra controls
 - Will tighten up bugs later
 
-## 10/30/26 1
-So far today I've added two things
+## 10/30/26
+I've added two things
 
 Mutations
 - Surviving creatures make copies of themselves with slight mutations to brain wiring

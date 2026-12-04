@@ -4,6 +4,7 @@ import argparse
 import colorsys
 import json
 import math
+import re
 from pathlib import Path
 
 import pygame
@@ -16,6 +17,7 @@ BACKGROUND = (13, 17, 24)
 GRID_COLOR = (42, 52, 61)
 TEXT_COLOR = (230, 237, 245)
 ACCENT = (105, 208, 173)
+GOAL_COLOR = (255, 191, 35)  # Golden destination tile
 INITIAL_ZOOM = 0.19
 MIN_ZOOM = 0.035
 MAX_ZOOM = 12.0
@@ -25,7 +27,7 @@ MAX_ZOOM = 12.0
 def replay_files(folder):
     """Return {(generation, moon): path} for both supported folder layouts.
 
-    New: root/0/moon0.bird and root/0/moon1.bird
+    New: root/0/moon0.bird, root/0/moon1.bird, root/0/moon12.bird, ...
     Old: root/0.bird, root/1.bird, ...
     """
     folder = Path(folder).expanduser().resolve()
@@ -38,10 +40,10 @@ def replay_files(folder):
     for generation_folder in folder.iterdir():
         if not generation_folder.is_dir() or not generation_folder.name.isdecimal():
             continue
-        for moon in (0, 1):
-            path = generation_folder / f'moon{moon}.bird'
-            if path.is_file():
-                found[(int(generation_folder.name), moon)] = path.resolve()
+        for path in generation_folder.glob('moon*.bird'):
+            match = re.fullmatch(r'moon(\d+)', path.stem)
+            if match and path.is_file():
+                found[(int(generation_folder.name), int(match.group(1)))] = path.resolve()
     return dict(sorted(found.items(), key=lambda item: (item[0][0], -1 if item[0][1] is None else item[0][1])))
 
 
@@ -50,7 +52,7 @@ def discover_root(path):
     path = Path(path).expanduser().resolve()
     if path.is_dir():
         return path
-    if path.stem in ('moon0', 'moon1') and path.parent.name.isdecimal():
+    if re.fullmatch(r'moon\d+', path.stem) and path.parent.name.isdecimal():
         return path.parent.parent
     return path.parent
 
@@ -68,7 +70,7 @@ def choose_folder(initial=None):
     root.attributes('-topmost', True)
     try:
         selected = filedialog.askdirectory(
-            title='Select replay folder (generation/moon0.bird or 0.bird)',
+            title='Select replay folder (generation/moonN.bird or N.bird)',
             initialdir=str(initial or Path.cwd()),
             mustexist=True,
         )
@@ -92,7 +94,8 @@ class Replay:
 
         self.simulation = data.get('simulation', self.path.parent.name)
         self.generation = data.get('generation', self.path.parent.name if self.path.parent.name.isdecimal() else self.path.stem)
-        self.moon = (int(self.path.stem[-1]) if self.path.stem in ('moon0', 'moon1') else None)
+        moon_match = re.fullmatch(r'moon(\d+)', self.path.stem)
+        self.moon = int(moon_match.group(1)) if moon_match else None
         bounds = data.get('bmxbmy', [DEFAULT_BOARDX, DEFAULT_BOARDY])
         if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
             raise ValueError('bmxbmy must contain [width, height]')
@@ -100,6 +103,20 @@ class Replay:
         if self.boardx <= 0 or self.boardy <= 0:
             raise ValueError(f'Invalid board dimensions: {bounds}')
         self.max_x, self.max_y = self.boardx - 1, self.boardy - 1
+        # Optional target coordinates in the replay metadata.
+        # The root keys take precedence; also accept environment metadata.
+        environment = data.get('environment')
+        environment = environment if isinstance(environment, dict) else {}
+        goal_x = data.get('endposx', environment.get('endposx'))
+        goal_y = data.get('endposy', environment.get('endposy'))
+        self.goal_pos = None
+        if goal_x is not None and goal_y is not None:
+            try:
+                gx, gy = int(goal_x), int(goal_y)
+                if 0 <= gx < self.boardx and 0 <= gy < self.boardy:
+                    self.goal_pos = (gx, gy)
+            except (TypeError, ValueError, OverflowError):
+                pass
         birds = data.get('birds', [])
         self.ids = [int(bird['id']) for bird in birds]
         self.id_to_index = {bid: index for index, bid in enumerate(self.ids)}
@@ -139,6 +156,45 @@ class Replay:
                 self.frames.append(positions)
 
         self.max_time = len(self.frames) - 1
+
+        # sound is stored as {"0": grid, "1": grid, ...}, where
+        # grid[x][y] is the RGB color of the square at (x, y).
+        # Older replay files may not have a sound field.
+        self.sound = data.get('sound', {})
+        self._sound_surfaces = {}
+        self.sound_times = sorted(int(key) for key in self.sound if str(key).isdigit())
+
+    def sound_surface(self, frame):
+        """Return a tile-sized RGB surface for the sound at this replay frame.
+
+        The sound recorded at second N corresponds to the N -> N+1 tick.
+        For the final position frame, keep the last recorded sound snapshot.
+        """
+        if not self.sound_times:
+            return None
+
+        # Frame 0 uses sound 0, frame 1 uses sound 1, etc.
+        tick = min(max(0, int(frame)), self.sound_times[-1])
+        if str(tick) not in self.sound:
+            # Handle a replay with sparse sound timestamps.
+            import bisect
+            i = bisect.bisect_right(self.sound_times, tick) - 1
+            tick = self.sound_times[max(0, i)]
+        if tick in self._sound_surfaces:
+            return self._sound_surfaces[tick]
+
+        grid = self.sound[str(tick)]
+        surface = pygame.Surface((self.boardx, self.boardy))
+        surface.fill(BACKGROUND)
+        # The recorder uses sound[x][y], not sound[y][x].
+        for x in range(min(len(grid), self.boardx)):
+            column = grid[x]
+            for y in range(min(len(column), self.boardy)):
+                rgb = column[y]
+                if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+                    surface.set_at((x, y), tuple(max(0, min(255, int(v))) for v in rgb[:3]))
+        self._sound_surfaces[tick] = surface
+        return surface
 
     def at(self, frame):
         return self.frames[max(0, min(self.max_time, frame))]
@@ -366,6 +422,22 @@ class Viewer:
                            max(1, round(x1) - round(x0)),
                            max(1, round(y1) - round(y0)))
 
+    def draw_sound(self):
+        """Paint the recorded RGB sound map inside the world bounds."""
+        sound_surface = self.replay.sound_surface(self.frame)
+        if sound_surface is None:
+            return
+        rect = self.board_rect()
+        visible = rect.clip(self.screen.get_rect())
+        if visible.width <= 0 or visible.height <= 0:
+            return
+        # Nearest-neighbor scaling preserves each board cell as a solid square.
+        # Blit using the full world's origin so panning doesn't shift the cells.
+        scaled = pygame.transform.scale(sound_surface, rect.size)
+        self.screen.blit(scaled, visible.topleft,
+                         area=pygame.Rect(visible.x - rect.x, visible.y - rect.y,
+                                          visible.width, visible.height))
+
     def draw_grid(self):
         board_rect = self.board_rect()
         visible = board_rect.clip(self.screen.get_rect())
@@ -407,6 +479,20 @@ class Viewer:
 
         # A subtle world outline remains visible even when the grid is hidden.
         pygame.draw.rect(self.screen, GRID_COLOR, board_rect, width=2)
+
+    def draw_goal(self):
+        """Paint the optional destination tile gold, below the birds."""
+        if self.replay.goal_pos is None:
+            return
+        x, y = self.replay.goal_pos
+        left, top = self.camera_to(x, y)
+        right, bottom = self.camera_to(x + 1, y + 1)
+        rect = pygame.Rect(round(left), round(top),
+                           max(1, round(right) - round(left)),
+                           max(1, round(bottom) - round(top)))
+        visible = rect.clip(self.board_rect()).clip(self.screen.get_rect())
+        if visible.width and visible.height:
+            pygame.draw.rect(self.screen, GOAL_COLOR, visible)
 
     def draw_birds(self):
         width, height = self.screen.get_size()
@@ -485,6 +571,8 @@ class Viewer:
 
     def draw(self):
         self.screen.fill(BACKGROUND)
+        self.draw_sound()
+        self.draw_goal()
         self.draw_grid()
         self.draw_birds()
         self.draw_hud()
@@ -506,7 +594,7 @@ def main():
         if selected.is_dir():
             candidates = replay_files(selected)
             if not candidates:
-                print(f'No replay files in {selected} (expected 0/moon0.bird or 0.bird)')
+                print(f'No replay files in {selected} (expected 0/moonN.bird or 0.bird)')
                 pygame.quit()
                 return
             path = first_replay(candidates)
@@ -519,7 +607,7 @@ def main():
             return
         candidates = replay_files(folder)
         if not candidates:
-            print(f'No replay files in {folder} (expected 0/moon0.bird or 0.bird)')
+            print(f'No replay files in {folder} (expected 0/moonN.bird or 0.bird)')
             pygame.quit()
             return
         path = first_replay(candidates)

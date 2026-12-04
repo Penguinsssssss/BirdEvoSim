@@ -8,14 +8,32 @@ import os
 import math
 import time
 
-NAME = f"Eastwest sentinel"
+# eleveinburg marquardt
+
+NAME = "Locate Point 15"
 CURRENTGENERATION = 0
 OUTPUT_PATH = f"c:/users/benja/birdevosimdays/{NAME}"
 
-EPISODES = -1
-POPULATION = 250
+EPISODES = -1 # -1 FOR ENDLESS
+POPULATION = 100
 SURVIVAL_WIDTH = 8  # Survival bands at both horizontal edges, excluding the boundary cells
 BMX, BMY = 64, 64
+
+MUTATIONRATE = 0.02
+MUTATIONSTRENGTH = 0.05
+
+BRAINLAYERS = 1
+LAYERSIZE = 16
+
+# Rewards use Manhattan distance, so every legal step is unambiguously
+# closer to or farther from the destination.
+CLOSER_REWARD = 1.0
+FARTHER_PENALTY = 1.0
+BLOCKED_PENALTY = 0
+TARGET_FIRST_REWARD = 200.0
+TARGET_HOLD_REWARD = 10.20
+FINAL_DISTANCE_REWARD = 1000.0
+ELITES = 2
 
 def htr(hex):
     hex = hex.lstrip('#')
@@ -47,12 +65,14 @@ class Daylogger:
             "length": 0
         }
 
-    def recieveGen(self, gen):
+    def recieveGen(self, gen, ex, ey):
         self.day = {
             "simulation": NAME,
             "generation": gen,
             "environment": None,
             "bmxbmy": [BMX, BMY],
+            "endposx": ex,
+            "endposy": ey,
             "birds": [],
             "birdtimeline": {},
             "length": 0
@@ -78,11 +98,11 @@ class Daylogger:
         os.makedirs(path, exist_ok=True)
 
         with open(f"{path}/moon{moon}.bird", "w", encoding="utf-8") as file:
-            json.dump(self.day, file, indent=4)
+            json.dump(self.day, file, separators=(",", ":"))
 
 DAYLOGGER = Daylogger()
 
-class Creature:
+class Bird:
 
     def __init__(self, board, pos, brain=None):
         self.board = board
@@ -91,6 +111,8 @@ class Creature:
         BIRDID.bid += 1
 
         self.pos = list(pos)
+        self.movement_score = 0.0
+        self.reached_target = False
 
         self.visionRadius = 5
 
@@ -100,11 +122,11 @@ class Creature:
 
         if brain is None:
 
-            self.brainlayers = 1
-            self.layersize = 16
+            self.brainlayers = BRAINLAYERS
+            self.layersize = LAYERSIZE
 
             self.brain = [] # [(weights), (biases)]
-            self.createBrain(5, 4)
+            self.createBrain(2, 5)
 
         else:
 
@@ -119,7 +141,7 @@ class Creature:
     def scatter(self):
         self.pos = self.returnRandomPos()
 
-    def clone(self, mutationRate=0.1, mutationStrength=0.1):
+    def clone(self, mutationRate=MUTATIONRATE, mutationStrength=MUTATIONSTRENGTH):
         brain = copy.deepcopy(self.brain)
         for weights, biases in brain:
             for neuron in range(len(weights)):
@@ -130,12 +152,12 @@ class Creature:
                 if random.random() < mutationRate:
                     biases[neuron] += random.gauss(0, mutationStrength)
         
-        c = Creature(
+        b = Bird(
             self.board,
             self.returnRandomPos(),
             [self.brainlayers, self.layersize, brain]
         )
-        return c
+        return b
 
     def createBrain(self, inputSize, outputSize):
         self.brain = []
@@ -159,27 +181,29 @@ class Creature:
 
     def act(self):
         x, y = self.returnPos()
+        tx, ty = self.board.ex, self.board.ey
+
+        # Already at the destination: don't wander away. Reaching it early
+        # earns more reward from the remaining ticks.
+        if (x, y) == (tx, ty):
+            self.movement_score += TARGET_HOLD_REWARD
+            return
 
         inputs = [
-            2 * x / max(1, self.board.sx - 1) - 1,
-            2 * y / max(1, self.board.sy - 1) - 1,
-            self.returnTime() / self.board.daylength,
-            1 if self.board.moon == 0 else 0,
-            1 if self.board.moon == 1 else 0
+            #2 * x / max(1, self.board.sx - 1) - 1,
+            #2 * y / max(1, self.board.sy - 1) - 1,
+            #self.returnTime() / self.board.daylength,
+            (tx - x) / max(1, self.board.sx - 1),
+            (ty - y) / max(1, self.board.sy - 1),
         ]
 
         outputs = self.forward(inputs)
-        directions = [
-            [0, 1],
-            [0, -1],
-            [-1, 0],
-            [1, 0]
-        ]
+        directions = ([0, 1], [0, -1], [-1, 0], [1, 0], [0, 0])
 
-        best = np.argmax(outputs)
-
-        if outputs[best] > 0.5:
-            self.move(directions[best])
+        # Always attempt a direction rather than requiring output > 0.5.
+        # At a world boundary, an invalid attempted step is penalized.
+        best = int(np.argmax(outputs))
+        self.move(directions[best])
 
     def forwardLayer(self, inputs, weights, biases):
         outputs = []
@@ -241,11 +265,28 @@ class Creature:
     def returnPos(self):
         return self.pos
 
-    def move(self, dir):  # dir = [0, 1]
+    def move(self, direction):
         old_x, old_y = self.pos
-        self.pos[0] = max(0, min(old_x + dir[0], self.board.sx - 1))
-        self.pos[1] = max(0, min(old_y + dir[1], self.board.sy - 1))
-        actual = [self.pos[0] - old_x, self.pos[1] - old_y]
+        tx, ty = self.board.ex, self.board.ey
+        before = abs(old_x - tx) + abs(old_y - ty)
+
+        nx = max(0, min(old_x + direction[0], self.board.sx - 1))
+        ny = max(0, min(old_y + direction[1], self.board.sy - 1))
+        after = abs(nx - tx) + abs(ny - ty)
+        self.pos = [nx, ny]
+
+        if (nx, ny) == (old_x, old_y):
+            self.movement_score -= BLOCKED_PENALTY
+        elif after < before:
+            self.movement_score += CLOSER_REWARD
+        else:
+            self.movement_score -= FARTHER_PENALTY
+
+        if (nx, ny) == (tx, ty) and not self.reached_target:
+            self.reached_target = True
+            self.movement_score += TARGET_FIRST_REWARD
+
+        actual = [nx - old_x, ny - old_y]
         if actual != [0, 0]:
             DAYLOGGER.appendTurn(self.returnTime(), self.id, actual)
 
@@ -254,16 +295,12 @@ class Creature:
     def setB(self, val): self.b = val
     def chirp(self): self.board.addSound(self.pos, (self.r, self.g, self.b))
 
-    def calculateFitness(self, moon):
-        x = self.pos[0]
-        left, right = self.board.survivalBounds(moon)
-        survived = left <= x <= right
+    def calculateFitness(self, ex, ey):
+        distance = abs(self.pos[0] - ex) + abs(self.pos[1] - ey)
+        # Signed shaping cannot be exploited by moving back and forth:
+        # one step closer (+1) followed by one farther (-1) nets zero.
+        return self.movement_score + FINAL_DISTANCE_REWARD / (1 + distance)
 
-        distance = max(left - x, 0, x - right)
-        progress = 1 - distance / max(1, self.board.sx - 1)
-
-        # return 0.1 + progress * progress + (5 if survived else 0)
-        return 1000 if survived else progress
 
 class Board:
 
@@ -293,8 +330,50 @@ class Board:
             self.sounds.append(row)
         self.time = 0
 
-    def addSound(self, pos, rgb):
-        pass
+        def addSound(self, totalsounds, pos, hex, volume):
+            sounds = []
+            r, g, b = htr(hex)
+
+            sounds.append((pos, (r, g, b)))
+
+            for i in range(1, volume + 1):
+
+                strength = (volume - i) / volume
+                color = (
+                    r * strength,
+                    g * strength,
+                    b * strength
+                )
+
+                # tr -> tl
+                for j in range(i):
+                    x = i - j
+                    y = -j
+                    sounds.append(((pos[0] + x, pos[1] + y), color))
+
+                # tl -> bl
+                for j in range(i):
+                    x = -j
+                    y = -i + j
+                    sounds.append(((pos[0] + x, pos[1] + y), color))
+
+                # bl -> br
+                for j in range(i):
+                    x = -i + j
+                    y = j
+                    sounds.append(((pos[0] + x, pos[1] + y), color))
+
+                # br -> tr
+                for j in range(i):
+                    x = j
+                    y = i - j
+                    sounds.append(((pos[0] + x, pos[1] + y), color))
+
+            for i in sounds:
+                pos, color = i
+                totalsounds.setdefault(pos, []).append(color)
+
+            return totalsounds
 
     def survivalBounds(self, moon):
         # Keep coordinate 0 and sx-1 outside the survival bands.
@@ -312,7 +391,7 @@ def main():
     # create initial generation
     b = Board()
     creatures = []
-    for _ in range(POPULATION): creatures.append(Creature(b, [random.randint(0, b.sx - 1), random.randint(0, b.sy - 1)]))
+    for _ in range(POPULATION): creatures.append(Bird(b, [random.randint(0, b.sx - 1), random.randint(0, b.sy - 1)]))
 
     # over number of episodes
     e = 0
@@ -323,14 +402,17 @@ def main():
 
         fitness = {c.id: [] for c in creatures}
 
-        for m in [0, 1]:
+        for m in range(3):
             # reset day
             b.reset()
-            b.moon = m
             
-            # spos = [random.randint(28, 36), random.randint(28, 36)]
-            for c in creatures: c.scatter()
-            DAYLOGGER.recieveGen(e)
+            for c in creatures:
+                c.scatter()
+                c.movement_score = 0.0
+                c.reached_target = False
+            ex, ey = 32, 32
+            b.ex, b.ey = ex, ey
+            DAYLOGGER.recieveGen(e, ex, ey)
             DAYLOGGER.storeBirds(creatures)
 
             # run day
@@ -340,27 +422,34 @@ def main():
                 for c in creatures: c.act()
                 b.time += 1
 
-            for c in creatures: fitness[c.id].append(c.calculateFitness(m))
+            for c in creatures: fitness[c.id].append(c.calculateFitness(ex, ey))
 
             DAYLOGGER.day["length"] = b.time
             DAYLOGGER.saveDay(f"{OUTPUT_PATH}/{DAYLOGGER.day["generation"]}", m)
             #print(f"{OUTPUT_PATH}/{DAYLOGGER.day["generation"]}/moon{m}.bird")
 
-        # repopulate
-        nc = []
+        # Calculate a raw score from the three trials, then shift all
+        # selection weights above zero (roulette selection needs >= 0).
+        scores = [sum(fitness[c.id]) / len(fitness[c.id]) for c in creatures]
+        minimum = min(scores)
+        weights = [max(0.01, score - minimum + 1.0) for score in scores]
+        reached = sum(1 for c in creatures if c.reached_target)
 
-        weights = [
-            min(fitness[c.id][0], fitness[c.id][1])
-            for c in creatures
-        ]
+        print(f"{e}: mean={sum(scores)/len(scores):.3f} "
+              f"best={max(scores):.3f} last_trial_reached={reached}/{len(creatures)}",
+              flush=True)
 
-        print(f"{DAYLOGGER.day["generation"]}: {sum(weights) / len(weights)}")
+        # Preserve a few of the top-performing brains without mutation.
+        elite_indices = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:ELITES]
+        nc = [Bird(b, creatures[i].returnRandomPos(),
+                   [creatures[i].brainlayers, creatures[i].layersize,
+                    copy.deepcopy(creatures[i].brain)]) for i in elite_indices]
 
         while len(nc) < POPULATION:
             parent = random.choices(creatures, weights=weights, k=1)[0]
             nc.append(parent.clone())
 
-        creatures = nc.copy()
+        creatures = nc
 
 if __name__ == "__main__":
     main()

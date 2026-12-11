@@ -1,6 +1,8 @@
 # BirdEvoSim
 Benjamin Sullivan Flex Friday project 2026-2027
 
+This project simulates a population of creatures (called Birds in the code) that evolve to create their own language by making red, green, and blue sounds. The goal is that by introducing a scenario where it is mutually beneficial to communicate with one another, the birds will create their own language.
+
 ## 12/4/26
 Small optimizations and attempted new task
 - Birds spawn in a random spot

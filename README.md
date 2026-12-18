@@ -1,6 +1,19 @@
 # BirdEvoSim
 Benjamin Sullivan Flex Friday project 2026-2027
 
+## 12/18/26
+Tried lots of changes to get birds to locate the point
+- Removed hidden layer
+- Temporarily removed biases
+- Switched from sigmoid to tanh
+- Tournament based selection criteria
+- Switched movements to be probibalistic, rather than deterministic
+- Switched vision to display direction, not distance xy
+Planning to add a new trial with walls, and add bird vision
+
+## 12/11/26
+Out sick
+
 ## 12/4/26
 Small optimizations and attempted new task
 - Birds spawn in a random spot

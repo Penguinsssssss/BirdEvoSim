@@ -10,7 +10,7 @@ import time
 
 # eleveinburg marquardt
 
-NAME = "Locate Point 15"
+NAME = "Locate Point Tournament 8 (vector and temp 0.02)"
 CURRENTGENERATION = 0
 OUTPUT_PATH = f"c:/users/benja/birdevosimdays/{NAME}"
 
@@ -19,11 +19,15 @@ POPULATION = 100
 SURVIVAL_WIDTH = 8  # Survival bands at both horizontal edges, excluding the boundary cells
 BMX, BMY = 64, 64
 
-MUTATIONRATE = 0.02
-MUTATIONSTRENGTH = 0.05
+MUTATIONRATE = 0.2
+MUTATIONSTRENGTH = 0.2
+ELITES = 2
+TOURNAMENT_SIZE = 4
 
 BRAINLAYERS = 1
 LAYERSIZE = 16
+
+SOFTMAX_TEMP = 0.02
 
 # Rewards use Manhattan distance, so every legal step is unambiguously
 # closer to or farther from the destination.
@@ -33,7 +37,6 @@ BLOCKED_PENALTY = 0
 TARGET_FIRST_REWARD = 200.0
 TARGET_HOLD_REWARD = 10.20
 FINAL_DISTANCE_REWARD = 1000.0
-ELITES = 2
 
 def htr(hex):
     hex = hex.lstrip('#')
@@ -42,7 +45,36 @@ def htr(hex):
 def rtx(rgb):
     return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
 
-def sig(input): return 1 / (1 + np.exp(-input)) # sigmoid function
+#def sig(input): return 1 / (1 + np.exp(-input)) # sigmoid function
+def sig(input): return np.tanh(input)
+
+def tournamentSelect(creatures, scores, size=4):
+    candidates = random.sample(
+        range(len(creatures)), size
+    )
+
+    winner = max(
+        candidates,
+        key=lambda i: scores[i]
+    )
+
+    return creatures[winner]
+
+WORST_TRIAL_WEIGHT = 0.30
+WORST_TRIAL_FRACTION = 0.25
+
+def aggregateFitness(trials, worstWeight=WORST_TRIAL_WEIGHT, worstFraction=WORST_TRIAL_FRACTION):
+    ordered = sorted(trials)
+
+    count = max(1, math.ceil(len(trials) * worstFraction))
+
+    average = sum(trials) / len(trials)
+    worstAverage = sum(ordered[:count]) / count
+
+    return (
+        (1 - worstWeight) * average +
+        worstWeight * worstAverage
+    )
 
 class Birdid:
 
@@ -189,12 +221,14 @@ class Bird:
             self.movement_score += TARGET_HOLD_REWARD
             return
 
+        dx = tx - x
+        dy = ty - y
+
+        distance = abs(dx) + abs(dy)
+
         inputs = [
-            #2 * x / max(1, self.board.sx - 1) - 1,
-            #2 * y / max(1, self.board.sy - 1) - 1,
-            #self.returnTime() / self.board.daylength,
-            (tx - x) / max(1, self.board.sx - 1),
-            (ty - y) / max(1, self.board.sy - 1),
+            dx / max(1, distance),
+            dy / max(1, distance)
         ]
 
         outputs = self.forward(inputs)
@@ -202,10 +236,25 @@ class Bird:
 
         # Always attempt a direction rather than requiring output > 0.5.
         # At a world boundary, an invalid attempted step is penalized.
-        best = int(np.argmax(outputs))
+        best = self.selectAction(outputs, temperature=0.02)
         self.move(directions[best])
 
-    def forwardLayer(self, inputs, weights, biases):
+    def selectAction(self, outputs, temperature=SOFTMAX_TEMP):
+        outputs = np.asarray(outputs, dtype=float)
+
+        if temperature <= 0:
+            return int(np.argmax(outputs))
+
+        logits = (outputs - np.max(outputs)) / temperature
+        weights = np.exp(logits)
+
+        return random.choices(
+            range(len(outputs)),
+            weights=weights,
+            k=1
+        )[0]
+
+    def forwardLayer(self, inputs, weights, biases, linear=False):
         outputs = []
 
         for neuronWeights, bias in zip(weights, biases):
@@ -214,14 +263,22 @@ class Bird:
             for inp, weight in zip(inputs, neuronWeights):
                 total += inp * weight
 
-            output = sig(total)
+            output = total if linear else sig(total)
             outputs.append(output)
 
         return outputs
 
     def forward(self, inputs):
-        for weights, biases in self.brain:
-            inputs = self.forwardLayer(inputs, weights, biases)
+        for i, (weights, biases) in enumerate(self.brain):
+
+            isOutputLayer = i == len(self.brain) - 1
+
+            inputs = self.forwardLayer(
+                inputs,
+                weights,
+                biases,
+                linear=isOutputLayer
+            )
 
         return inputs
 
@@ -300,7 +357,6 @@ class Bird:
         # Signed shaping cannot be exploited by moving back and forth:
         # one step closer (+1) followed by one farther (-1) nets zero.
         return self.movement_score + FINAL_DISTANCE_REWARD / (1 + distance)
-
 
 class Board:
 
@@ -402,12 +458,26 @@ def main():
 
         fitness = {c.id: [] for c in creatures}
 
-        for m in range(3):
+        half = int((b.sx - 1) / 2)
+        end = int(b.sx - 1)
+        scenarios = [
+            (random.randint(0, end), random.randint(0, end)),
+            (random.randint(half, end), random.randint(0, half)),
+            (random.randint(half, end), random.randint(0, half)),
+            (random.randint(half, end), random.randint(half, end)),
+            (random.randint(half, end), random.randint(half, end)),
+            (random.randint(0, half), random.randint(0, half)),
+            (random.randint(0, half), random.randint(0, half)),
+            (random.randint(0, half), random.randint(half, end)),
+            (random.randint(0, half), random.randint(half, end)),
+        ]
+
+        for m, spawn in enumerate(scenarios):
             # reset day
             b.reset()
             
             for c in creatures:
-                c.scatter()
+                c.pos = list(spawn)
                 c.movement_score = 0.0
                 c.reached_target = False
             ex, ey = 32, 32
@@ -430,7 +500,10 @@ def main():
 
         # Calculate a raw score from the three trials, then shift all
         # selection weights above zero (roulette selection needs >= 0).
-        scores = [sum(fitness[c.id]) / len(fitness[c.id]) for c in creatures]
+        scores = [
+            aggregateFitness(fitness[c.id])
+            for c in creatures
+        ]
         minimum = min(scores)
         weights = [max(0.01, score - minimum + 1.0) for score in scores]
         reached = sum(1 for c in creatures if c.reached_target)
@@ -446,10 +519,14 @@ def main():
                     copy.deepcopy(creatures[i].brain)]) for i in elite_indices]
 
         while len(nc) < POPULATION:
-            parent = random.choices(creatures, weights=weights, k=1)[0]
+            parent = tournamentSelect(
+                creatures, scores, TOURNAMENT_SIZE
+            )
             nc.append(parent.clone())
 
         creatures = nc
+
+        
 
 if __name__ == "__main__":
     main()
